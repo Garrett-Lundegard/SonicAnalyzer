@@ -51,32 +51,79 @@ def trim_audio(y, sr, start_s=0.0, end_s=0.0):
         return np.array([], dtype=y.dtype)
     return y[start:end]
 
-def plot_spectrum(y, sr, nfft=4096, peak_db=-40.0, basename="figure", save_dir=None, show=True):
+def plot_spectrum(y, sr, nfft=4096, peak_db=-40.0, basename="figure",
+                  save_dir=None, show=True, fmin=20.0, fmax=20000.0, geq_marks=True):
+    """
+    Plot a single-frame magnitude spectrum with a log-frequency axis,
+    cropped to [fmin, min(fmax, sr/2)] and optional graphic-EQ style ticks.
+    """
+    import matplotlib.ticker as mticker
+
+    # Frame prep
     if len(y) < nfft:
         y = np.pad(y, (0, nfft - len(y)))
     frame = y[:nfft]
-    window = get_window("hann", nfft)
+    window = get_window("hann", nfft, fftbins=True)
     spec = np.fft.rfft(frame * window, n=nfft)
-    mag = np.abs(spec) / (np.sum(window)/2.0)
-    freq = np.fft.rfftfreq(nfft, 1.0/sr)
+    mag = np.abs(spec) / (np.sum(window) / 2.0)
+    freq = np.fft.rfftfreq(nfft, 1.0 / sr)
     mag_db = db(mag)
-    thr = np.max(mag_db) + peak_db
-    peaks = np.where(mag_db >= thr)[0]
+
+    # Plot (log-x)
     plt.figure()
-    plt.semilogx(freq + 1e-9, mag_db)
+    # add tiny epsilon to avoid log(0) if any zeros slip in
+    plt.semilogx(freq + 1e-12, mag_db)
     plt.xlabel("Frequency (Hz)")
     plt.ylabel("Magnitude (dB)")
-    plt.title("Magnitude Spectrum")
+    plt.title(f"Magnitude Spectrum (Hann, NFFT={nfft})")
     plt.grid(True, which="both", linestyle=":")
+
+    # Crop to sensible range
+    lo = max(fmin, 1.0)  # guard against <1 Hz on log axis
+    hi = min(fmax, sr * 0.5)
+    if hi <= lo:
+        hi = sr * 0.5
+    plt.xlim(lo, hi)
+
+    # GEQ-style ticks and optional guide lines
+    if geq_marks:
+        geq_centers = np.array([31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000])
+        centers_in_range = geq_centers[(geq_centers >= lo) & (geq_centers <= hi)]
+        if centers_in_range.size:
+            # Ticks & labels (use “1k”, “2k”, etc.)
+            def lab(f):
+                return f"{int(f/1000)}k" if f >= 1000 else f"{f:g}"
+            plt.xticks(centers_in_range, [lab(f) for f in centers_in_range])
+            # Light vertical guides
+            for f in centers_in_range:
+                plt.axvline(f, linestyle=":", linewidth=0.6)
+
+    # Peak markers (unchanged)
+    thr = np.max(mag_db) + peak_db
+    peaks = np.where(mag_db >= thr)[0]
     if peaks.size > 0:
-        plt.scatter(freq[peaks], mag_db[peaks], marker="x")
+        p_freq = freq[peaks]
+        p_val = mag_db[peaks]
+        # show only peaks inside our visible range
+        mask = (p_freq >= lo) & (p_freq <= hi)
+        if np.any(mask):
+            plt.scatter(p_freq[mask], p_val[mask], marker="x")
+            top_idx = np.argsort(p_val[mask])[-8:][::-1]
+            pf = p_freq[mask][top_idx]
+            pv = p_val[mask][top_idx]
+            for f, v in zip(pf, pv):
+                plt.annotate(f"{f:.1f} Hz", (f, v), textcoords="offset points", xytext=(4, 4), fontsize=8)
+
+    # Save/show
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
-        plt.savefig(os.path.join(save_dir, f"spectrum_{basename}.png"), dpi=150)
+        out_path = os.path.join(save_dir, f"spectrum_{basename}.png")
+        plt.savefig(out_path, dpi=150, bbox_inches="tight")
     if show:
         plt.show()
     else:
         plt.close()
+
 
 def plot_spectrogram(y, sr, nfft=4096, hop=1024, basename="figure", save_dir=None, show=True):
     window = get_window("hann", nfft).astype(np.float32)
