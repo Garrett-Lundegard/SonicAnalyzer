@@ -16,8 +16,9 @@ import os
 import sys
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
 from scipy.io import wavfile
-from scipy.signal import get_window
+from scipy.signal import get_window, stft
 
 def db(x, floor=-120.0):
     x = np.maximum(x, 1e-20)
@@ -154,6 +155,121 @@ def plot_spectrogram(y, sr, nfft=4096, hop=1024, basename="figure", save_dir=Non
     else:
         plt.close()
 
+
+def _to_mono(x):
+    if x.ndim == 1:
+        return x.astype(np.float32, copy=False)
+    # average channels
+    return x.mean(axis=1).astype(np.float32, copy=False)
+
+def _db(mag, eps=1e-12):
+    return 20.0 * np.log10(np.maximum(mag, eps))
+
+def plot_waterfall3d(
+        y,
+        sr,
+        nfft=2048,
+        hop=512,
+        basename="figure",
+        save_dir=None,
+        show=True,
+        fmax=None,
+        dynamic_range_db=80.0,
+        log_freq=False,
+        elev=25,
+        azim=-65,
+        figsize=(10,6)
+    ):
+    """
+    3D waterfall spectrogram (surface plot).
+
+    X-axis: frequency (Hz) [optionally log-scaled]
+    Y-axis: time (s) goes "into the screen" (+Y)
+    Z-axis: magnitude (dB)
+
+    Parameters
+    ----------
+    y : np.ndarray
+        1D audio signal
+    sr : int
+        Sample rate
+    nfft : int
+        FFT size
+    hop : int
+        Hop length
+    fmax : float or None
+        Maximum frequency to display
+    dynamic_range_db : float
+        Clip floor (max_db - dynamic_range_db)
+    log_freq : bool
+        If True, X axis in log10(Hz), labels in Hz
+    elev, azim : float
+        3D view angles
+    """
+    window = get_window("hann", nfft).astype(np.float32)
+    nframes = 1 + max(0, (len(y) - nfft) // hop)
+
+    spec = np.empty((nfft//2 + 1, nframes), dtype=np.float32)
+    for i in range(nframes):
+        start = i * hop
+        frame = y[start:start+nfft]
+        if len(frame) < nfft:
+            frame = np.pad(frame, (0, nfft - len(frame)))
+        spec[:, i] = np.abs(np.fft.rfft(frame * window))
+
+    spec_db = db(spec)
+
+    # Frequencies and times
+    freqs = np.fft.rfftfreq(nfft, 1.0/sr)
+    times = np.arange(nframes) * (hop / sr)
+
+    # Frequency cap
+    if fmax is not None:
+        mask = freqs <= fmax
+        freqs = freqs[mask]
+        spec_db = spec_db[mask, :]
+
+    # Dynamic range clipping
+    max_db = np.max(spec_db)
+    floor = max_db - dynamic_range_db
+    spec_db = np.clip(spec_db, floor, max_db)
+
+    # Meshgrid
+    F, T = np.meshgrid(freqs, times, indexing='ij')
+    X = np.log10(F) if log_freq else F
+
+    # Plot
+    fig = plt.figure(figsize=figsize)
+    ax = fig.add_subplot(111, projection='3d')
+    ax.plot_surface(X, T, spec_db,
+                    linewidth=0, antialiased=True, shade=True)
+
+    # Labels
+    ax.set_ylabel("Time (s)")
+    ax.set_zlabel("Level (dB)")
+    if log_freq:
+        ax.set_xlabel("Frequency (Hz)")
+        fmin, fmax_eff = float(F.min()), float(F.max())
+        ticks = np.geomspace(max(1.0, fmin if fmin>0 else 1.0), fmax_eff, 8)
+        ax.set_xticks(np.log10(ticks))
+        ax.set_xticklabels([f"{int(t):d}" for t in ticks])
+    else:
+        ax.set_xlabel("Frequency (Hz)")
+
+    ax.view_init(elev=elev, azim=azim)
+    fig.tight_layout()
+
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        fig.savefig(os.path.join(save_dir, f"waterfall_{basename}.png"), dpi=150)
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return fig, ax
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wav", help="Path to a .wav file")
@@ -178,6 +294,8 @@ def main():
     show = not args.no_show
     plot_spectrum(y, sr, args.nfft, args.peak_db, base, save_dir, show)
     plot_spectrogram(y, sr, args.nfft, args.hop, base, save_dir, show)
+
+    plot_waterfall3d(y, sr, nfft=4096, hop=1024, fmax=20000, log_freq=True)
 
 if __name__ == "__main__":
     main()
