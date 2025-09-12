@@ -270,6 +270,224 @@ def plot_waterfall3d(
 
     return fig, ax
 
+def _spec_db(y, sr, nfft=2048, hop=512, window_name="hann"):
+    """Return (spec_db[F,T], freqs[F], times[T]) using your manual STFT loop."""
+    window = get_window(window_name, nfft).astype(np.float32)
+    nframes = 1 + max(0, (len(y) - nfft) // hop)
+    spec = np.empty((nfft//2 + 1, nframes), dtype=np.float32)
+    for i in range(nframes):
+        start = i * hop
+        frame = y[start:start+nfft]
+        if len(frame) < nfft:
+            frame = np.pad(frame, (0, nfft - len(frame)))
+        spec[:, i] = np.abs(np.fft.rfft(frame * window))
+    spec_db = db(spec)
+    times = np.arange(nframes) * (hop / sr)
+    freqs = np.fft.rfftfreq(nfft, 1.0/sr)
+    return spec_db, freqs, times
+
+# --- stacked line (ridges) waterfall -------------------------------------
+
+def plot_waterfall_ridges(
+    y,
+    sr,
+    nfft=2048,
+    hop=512,
+    basename="figure",
+    save_dir=None,
+    show=True,
+    *,
+    fmax=None,
+    dynamic_range_db=80.0,
+    log_freq=False,
+    max_lines=300,         # upper bound on number of time-slices to plot
+    time_stride=1,         # additional manual stride over time frames
+    linewidth=0.8,
+    line_alpha=0.9,
+    elev=22,
+    azim=-65,
+    figsize=(10,6),
+):
+    """
+    3D stacked-line waterfall of spectrum over time.
+
+    X = frequency (Hz) [optionally log-scaled]
+    Y = time (s) (lines march "into" the screen)
+    Z = level (dB)
+
+    Tips:
+      - Increase nfft for finer frequency detail; decrease hop for denser time slices.
+      - Use max_lines/time_stride to keep it fast for long clips.
+    """
+    # Compute dB spectrogram
+    spec_db, freqs, times = _spec_db(y, sr, nfft=nfft, hop=hop)
+
+    # Frequency cap
+    if fmax is not None:
+        fmask = freqs <= fmax
+        freqs = freqs[fmask]
+        spec_db = spec_db[fmask, :]
+
+    # Dynamic range clipping (improves contrast)
+    peak = float(np.max(spec_db))
+    floor = peak - float(dynamic_range_db)
+    spec_db = np.clip(spec_db, floor, peak)
+
+    # Axis transform for X (frequency)
+    if log_freq:
+        # avoid log(0)
+        freqs_plot = np.log10(np.maximum(freqs, 1.0))
+    else:
+        freqs_plot = freqs
+
+    # Decide which time indices to plot
+    T = times.size
+    # soft cap the number of lines
+    step_auto = max(1, T // int(max_lines))
+    step = max(step_auto, int(time_stride))
+    idxs = np.arange(0, T, step, dtype=int)
+    if idxs[-1] != T-1:
+        idxs = np.append(idxs, T-1)  # ensure last slice is included
+
+    # --- Plot
+    fig = plt.figure(figsize=figsize)
+    ax = fig.add_subplot(111, projection="3d")
+
+    for j in idxs:
+        y_line = np.full_like(freqs_plot, times[j], dtype=float)
+        z_line = spec_db[:, j]
+        ax.plot(freqs_plot, y_line, z_line, linewidth=linewidth, alpha=line_alpha)
+
+    # Labels
+    ax.set_ylabel("Time (s)")
+    ax.set_zlabel("Level (dB)")
+    if log_freq:
+        ax.set_xlabel("Frequency (Hz)")
+        # Create 6–8 nice log ticks in Hz
+        fmin, fmax_eff = float(freqs.min()), float(freqs.max())
+        ticks_hz = np.geomspace(max(1.0, fmin if fmin > 0 else 1.0), fmax_eff, 7)
+        ax.set_xticks(np.log10(ticks_hz))
+        ax.set_xticklabels([f"{int(t):d}" for t in ticks_hz])
+    else:
+        ax.set_xlabel("Frequency (Hz)")
+
+    # View so +Y goes "into" the screen
+    ax.view_init(elev=elev, azim=azim)
+    fig.tight_layout()
+
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        fig.savefig(os.path.join(save_dir, f"waterfall_ridges_{basename}.png"), dpi=150)
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return fig, ax
+
+def plot_waterfall_ridges_byfreq(
+    y,
+    sr,
+    nfft=2048,
+    hop=512,
+    basename="figure",
+    save_dir=None,
+    show=True,
+    *,
+    fmax=None,
+    dynamic_range_db=80.0,
+    log_freq=False,
+    max_lines=300,        # soft cap on number of frequency lines
+    freq_stride=1,        # additional stride over frequency bins
+    include_dc=False,     # whether to include the 0 Hz bin
+    linewidth=0.8,
+    line_alpha=0.95,
+    elev=22,
+    azim=-65,
+    figsize=(10,6),
+):
+    """
+    3D 'waterfall' with one line per frequency bin, traversing time.
+
+    X = frequency (Hz) [or log10(Hz) if log_freq=True]
+    Y = time (s)  (into the screen)
+    Z = level (dB)
+
+    Returns: (fig, ax)
+    """
+    # Compute spectrogram (dB)
+    spec_db, freqs, times = _spec_db(y, sr, nfft=nfft, hop=hop)
+
+    # Frequency cap & DC handling
+    start_idx = 0 if include_dc else 1
+    if fmax is not None:
+        fmask = (freqs <= fmax)
+        # enforce start index
+        fmask[:start_idx] = False
+        freqs = freqs[fmask]
+        spec_db = spec_db[fmask, :]
+    else:
+        freqs = freqs[start_idx:]
+        spec_db = spec_db[start_idx:, :]
+
+    # Dynamic range clipping (improves contrast/readability)
+    peak = float(np.max(spec_db))
+    floor = peak - float(dynamic_range_db)
+    spec_db = np.clip(spec_db, floor, peak)
+
+    # X-axis transform for plotting
+    if log_freq:
+        # avoid log(0)
+        freqs_plot = np.log10(np.maximum(freqs, 1.0))
+    else:
+        freqs_plot = freqs
+
+    # Choose which frequency bins to draw
+    F = freqs.size
+    step_auto = max(1, F // int(max_lines))
+    step = max(step_auto, int(freq_stride))
+    f_idxs = np.arange(0, F, step, dtype=int)
+    if f_idxs[-1] != F-1:
+        f_idxs = np.append(f_idxs, F-1)  # ensure top frequency line is included
+
+    # -------- plot
+    fig = plt.figure(figsize=figsize)
+    ax = fig.add_subplot(111, projection="3d")
+
+    for i in f_idxs:
+        x_line = np.full_like(times, freqs_plot[i], dtype=float)  # constant X (this freq)
+        y_line = times                                          # runs through time
+        z_line = spec_db[i, :]                                  # dB vs time
+        ax.plot(x_line, y_line, z_line, linewidth=linewidth, alpha=line_alpha)
+
+    # Labels & ticks
+    ax.set_ylabel("Time (s)")
+    ax.set_zlabel("Level (dB)")
+    if log_freq:
+        ax.set_xlabel("Frequency (Hz)")
+        fmin_hz, fmax_hz = float(freqs.min()), float(freqs.max())
+        ticks_hz = np.geomspace(max(1.0, fmin_hz), fmax_hz, 7)
+        ax.set_xticks(np.log10(ticks_hz))
+        ax.set_xticklabels([f"{int(t):d}" for t in ticks_hz])
+    else:
+        ax.set_xlabel("Frequency (Hz)")
+
+    # Make +Y point "away" (time into the screen)
+    ax.view_init(elev=elev, azim=azim)
+    fig.tight_layout()
+
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        fig.savefig(os.path.join(save_dir, f"waterfall_ridges_byfreq_{basename}.png"), dpi=150)
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return fig, ax
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wav", help="Path to a .wav file")
@@ -296,6 +514,26 @@ def main():
     plot_spectrogram(y, sr, args.nfft, args.hop, base, save_dir, show)
 
     plot_waterfall3d(y, sr, nfft=4096, hop=1024, fmax=20000, log_freq=True)
+    plot_waterfall_ridges(
+        y, sr,
+        nfft=4096, hop=1024,
+        fmax=20000,
+        dynamic_range_db=80,
+        log_freq=True,
+        max_lines=250,  # keep plots responsive
+        linewidth=0.8, line_alpha=0.95
+    )   
+    # y, sr already loaded
+    plot_waterfall_ridges_byfreq(
+        y, sr,
+        nfft=4096, hop=1024,
+        fmax=20000,
+        dynamic_range_db=80,
+        log_freq=True,       # common for audio
+        max_lines=250,       # keep it responsive
+        linewidth=0.9, line_alpha=0.95
+    )
+
 
 if __name__ == "__main__":
     main()
